@@ -58,6 +58,10 @@ class Config:
     recorded: dict[str, str] = field(default_factory=dict)
     # Tizen app ids of apps you use. Never suggested for removal; used to mark "in use".
     protected_apps: list[str] = field(default_factory=list)
+    # Remote-control pairing token from the TV (secret: never printed; chmod 600 file).
+    remote_token: str | None = None
+    # Learned by e2e: apps the TV keeps reporting as visible behind the Home screen (Tizen ids).
+    home_sticky_apps: list[str] = field(default_factory=list)
 
     @classmethod
     def path(cls) -> Path:
@@ -86,6 +90,14 @@ class Config:
             cfg.recorded = {}
         if not isinstance(cfg.protected_apps, list):
             cfg.protected_apps = []
+        if not isinstance(cfg.home_sticky_apps, list):
+            cfg.home_sticky_apps = []
+        if not isinstance(cfg.remote_token, str) or not cfg.remote_token:
+            cfg.remote_token = None
+        else:
+            from qn85ctl.core.safety import register_secret
+
+            register_secret(cfg.remote_token)
         return cfg
 
     def save(self) -> None:
