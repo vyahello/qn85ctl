@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { margin: 0; padding: 40px 60px; width: 1920px; height: 1080px; overflow: hidden;
+  background: #0f1115; color: #e8eaed; font-family: "SamsungOne", "Tizen Sans", sans-serif; font-size: 26px; }
+header { display: flex; align-items: center; gap: 24px; margin-bottom: 28px; }
+h1 { font-size: 44px; margin: 0 24px 0 0; font-weight: 600; }
+h2 { font-size: 28px; margin: 0 0 16px; font-weight: 600; }
+.pill { padding: 6px 18px; border-radius: 20px; background: #2a2f38; font-size: 22px; }
+.pill.ok { background: #1e4d33; } .pill.bad { background: #5c1f1f; } .pill.warn { background: #5a4a14; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; margin-bottom: 24px; }
+.card, .panel { background: #181b21; border: 1px solid #262b33; border-radius: 14px; padding: 22px 26px; }
+.label { color: #9aa0a6; font-size: 24px; }
+.value { font-size: 60px; font-weight: 600; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.src { color: #6b7280; font-size: 18px; font-family: monospace; }
+.row { display: flex; gap: 24px; margin-bottom: 24px; }
+.grow { flex: 1; }
+.settings { width: 620px; }
+.settings label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.settings input { width: 340px; font-size: 24px; padding: 8px 12px; background: #0f1115; color: #e8eaed;
+  border: 2px solid #374151; border-radius: 8px; }
+input:focus, button:focus { outline: none; border-color: #60a5fa; box-shadow: 0 0 0 3px #1d4ed8; }
+button { font-size: 24px; padding: 10px 22px; margin: 8px 12px 0 0; border-radius: 8px; border: 2px solid #374151;
+  background: #2a2f38; color: #e8eaed; }
+.muted { color: #9aa0a6; font-size: 20px; }
+.legend { margin-top: 8px; font-size: 20px; color: #9aa0a6; }
+.sw { display: inline-block; width: 18px; height: 6px; margin: 0 8px 4px 18px; vertical-align: middle; }
+.sw.avail { background: #60a5fa; } .sw.cpu { background: #f59e0b; }
+#errors { margin: 0; padding-left: 28px; font-size: 22px; max-height: 120px; overflow: hidden; }
+footer { position: absolute; bottom: 24px; }

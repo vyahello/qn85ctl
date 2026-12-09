@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, height=1080">
+  <title>QN85 Monitor</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>QN85 Monitor</h1>
+    <span id="apiStatus" class="pill">checking API…</span>
+    <span id="uploadStatus" class="pill">upload off</span>
+  </header>
+
+  <main>
+    <section class="cards">
+      <div class="card"><div class="label">Total RAM</div><div class="value" id="total">—</div><div class="src">tizen.systeminfo.getTotalMemory()</div></div>
+      <div class="card"><div class="label">Available RAM</div><div class="value" id="avail">—</div><div class="src">tizen.systeminfo.getAvailableMemory()</div></div>
+      <div class="card"><div class="label">Used RAM</div><div class="value" id="used">—</div><div class="src">total − available (same sample only)</div></div>
+      <div class="card"><div class="label">CPU load</div><div class="value" id="cpu">—</div><div class="src">getPropertyValue("CPU").load</div></div>
+    </section>
+
+    <section class="row">
+      <div class="panel grow">
+        <h2>History <span class="muted" id="sampleTime"></span></h2>
+        <canvas id="chart" width="1100" height="300"></canvas>
+        <div class="legend"><span class="sw avail"></span>available RAM <span class="sw cpu"></span>CPU load</div>
+      </div>
+      <div class="panel settings">
+        <h2>Upload to qn85ctl (optional)</h2>
+        <label>Mac LAN IP <input id="host" placeholder="192.168.1.x"></label>
+        <label>Port <input id="port" value="8765" inputmode="numeric"></label>
+        <label>Token <input id="token" placeholder="from `qn85ctl monitor start`"></label>
+        <label>Interval (s) <input id="interval" value="5" inputmode="numeric"></label>
+        <button id="save">Save &amp; start upload</button>
+        <button id="stop">Stop upload</button>
+        <p class="muted">Sends only timestamp, total/available RAM, CPU load and API errors. No device IDs.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>API errors / unsupported properties</h2>
+      <ul id="errors"></ul>
+    </section>
+  </main>
+  <footer class="muted">Process-level memory is not exposed by any public API and is not shown. Back key exits.</footer>
+  <script src="app.js"></script>
+</body>
+</html>

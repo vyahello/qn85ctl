@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://qn85ctl.local/TizenMonitor" version="0.1.0" viewmodes="maximized">
+    <tizen:application id="Qn85Mon001.TizenMonitor" package="Qn85Mon001" required_version="6.5"/>
+    <tizen:profile name="tv-samsung"/>
+    <content src="index.html"/>
+    <name>QN85 Monitor</name>
+    <description>Samples total/available RAM and CPU load via the public Tizen SystemInfo API and optionally sends them to qn85ctl on the local network.</description>
+    <feature name="http://tizen.org/feature/screen.size.all"/>
+    <!-- Only public privileges. SystemInfo memory/CPU reads need no privilege; internet is for the optional LAN upload. -->
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <!-- Upload target is a private LAN address chosen at runtime; Tizen requires an access rule for XHR. -->
+    <access origin="*" subdomains="true"/>
+    <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"
+                   encryption="disable" install-location="auto" hwkey-event="enable"/>
+</widget>
