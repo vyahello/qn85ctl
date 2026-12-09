@@ -5,8 +5,10 @@ enforced in code and covered by tests, not just written here.
 
 ## Rules
 
-1. **Read-only by default.** The only operation that changes anything on the
-   TV is launching an app (`was_execute`), and only when you ask for it.
+1. **Read-only by default.** The only things that change what's on the TV's
+   screen are launching an app (`was_execute`) and, if you paired the remote
+   channel, pressing navigation keys. Both happen only when you ask: `e2e run`
+   shows its plan and waits for you to type `start`.
 2. **Allowlist, no shell.** Every SDB call is a named operation in
    `core/sdb_client.py` with a fixed command template. App IDs are validated
    against a strict pattern and the live inventory. Commands are run as argument
@@ -33,7 +35,16 @@ enforced in code and covered by tests, not just written here.
    flags and compares your model and firmware with public reports. It never
    runs exploits, installs root tools, downgrades firmware or touches
    partitions.
-10. **Local network only.** The monitor receiver listens only on a private LAN
+10. **Remote keys are allowlisted.** The remote-control channel (`:8002`) can
+    only send Home, Back, Exit, arrows and OK. Power, volume, mute, number
+    keys, Menu/Info and input switching are refused, so no key sequence can
+    reach service menus, factory settings or a reset. The pairing token is
+    stored hidden in the config (chmod 600) and redacted everywhere.
+11. **Tests clean up after themselves.** `e2e run` restores the TV's
+    starting state: Home, verified; apps it started are closed again with the
+    TV's own close request (verified on the reference TV); an app that was on
+    screen is brought back. Apps that were already running are never closed.
+12. **Local network only.** The monitor receiver listens only on a private LAN
     address, needs a random per-session token, and accepts only strictly
     validated measurement data.
 
@@ -46,5 +57,6 @@ enforced in code and covered by tests, not just written here.
 | Removing an app via the TV's Apps menu | Reinstall from the Samsung app store |
 | Companion app | Home → Apps → Settings → QN85 Monitor → Delete |
 | macOS firewall rule for Python | `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --remove "<Python.app>"` |
+| Remote-control pairing | `qn85ctl remote unpair`; on the TV: Settings → General → External Device Manager → Device Connection Manager → Device List |
 | Developer Mode | Apps → 1 2 3 4 5 → Off → restart TV |
 | All qn85ctl data | Delete `~/.qn85ctl` |

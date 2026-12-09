@@ -41,3 +41,14 @@ def test_only_read_only_ops_used():
     from qn85ctl.core.sdb_client import OPERATIONS
 
     assert not any(OPERATIONS[k].mutating for k in READ_ONLY)
+
+
+def test_app_status_endpoint_reports_state(client):
+    """Read-only: the e2e suite relies on :8001/api/v2/applications/<id> reporting running/visible."""
+    from qn85ctl.discovery.rest import fetch_app_status
+
+    host = SERIAL.split(":")[0]
+    apps, _ = parse_vd_applist(client.run_checked("vd_applist").stdout)
+    answered = [st for a in apps for i in (a.app_id, a.tizen_id) if (st := fetch_app_status(host, i, timeout=3))]
+    assert answered, "no installed app reported its status"
+    assert all(isinstance(st.running, bool) and isinstance(st.visible, bool) for st in answered)

@@ -46,11 +46,18 @@ def now_iso() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds")
 
 
-SCHEMA_VERSION = 1
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS e2e_runs (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, serial TEXT, label TEXT NOT NULL, suite TEXT NOT NULL,
+  grade TEXT NOT NULL, result_json TEXT NOT NULL, verdict_json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_e2e_label ON e2e_runs(label);
+"""
+
+SCHEMA_VERSION = 2
 
 # Ordered migrations: index i upgrades a database from user_version i to i+1.
 # Never edit a shipped migration; append a new one and bump SCHEMA_VERSION.
-MIGRATIONS: list[str] = [SCHEMA]
+MIGRATIONS: list[str] = [SCHEMA, SCHEMA_V2]
 
 
 class Store:
@@ -179,3 +186,16 @@ class Store:
 
     def add_recommendations(self, serial, data: list[dict]) -> int:
         return self._insert("recommendations", dict(ts=now_iso(), serial=serial, data_json=json.dumps(data)))
+
+    # e2e runs -----------------------------------------------------------
+    def add_e2e_run(self, serial, label: str, suite: str, grade: str, result: dict, verdict: dict) -> int:
+        return self._insert("e2e_runs", dict(
+            ts=now_iso(), serial=serial, label=label, suite=suite, grade=grade,
+            result_json=redact(json.dumps(result, ensure_ascii=False)),
+            verdict_json=redact(json.dumps(verdict, ensure_ascii=False))))
+
+    def e2e_runs(self, label: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
+        if label:
+            return self.conn.execute(
+                "SELECT * FROM e2e_runs WHERE label=? ORDER BY id DESC LIMIT ?", (label, limit)).fetchall()
+        return self.conn.execute("SELECT * FROM e2e_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()

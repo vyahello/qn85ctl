@@ -12,8 +12,10 @@ they are redacted if they ever appear elsewhere.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -75,6 +77,65 @@ def fetch_device_info(host: str, *, timeout: float = 3.0, opener=urllib.request.
                 return None
             body = resp.read(256 * 1024)
         fields, version = parse_device_info(json.loads(body))
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
         return None
     return RestInfo(host, fields, version)
+
+
+# --------------------------------------------------------------------------- per-app status
+@dataclass(slots=True)
+class AppStatus:
+    """GET :8001/api/v2/applications/<id> — `visible` means the app owns the screen right now."""
+
+    app_id: str
+    running: bool
+    visible: bool
+    latency_ms: float
+
+
+_APP_ID_OK = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def fetch_app_status(host: str, app_id: str, *, timeout: float = 1.5, opener=urllib.request.urlopen,
+                     clock=None) -> AppStatus | None:
+    """Read-only. Returns None when the TV doesn't know the id, times out, is unreachable, or answers with
+    a malformed response (seen in practice: "HTTP/1.1 65535" while an app is switching)."""
+    import time
+
+    ipaddress.ip_address(host)
+    if not _APP_ID_OK.match(app_id):
+        raise ValueError(f"malformed app id: {app_id!r}")
+    clock = clock or time.perf_counter
+    url = f"http://{host}:{TV_REST_PORT}/api/v2/applications/{app_id}"
+    t0 = clock()
+    try:
+        with opener(url, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read(64 * 1024))
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "running" not in data:
+        return None
+    return AppStatus(app_id, bool(data.get("running")), bool(data.get("visible")), (clock() - t0) * 1000)
+
+
+# Verified on QE55QN85BAUXUA (Tizen 6.5, T-PTMDEUC-1722.1) on 2026-12-09: DELETE returned 200 "true" and the
+# app reported running=false within 1 s. Same effect as closing it from Recent apps; it can be reopened normally.
+CLOSE_APP_VERIFIED_ON = "QE55QN85BAUXUA, Tizen 6.5, firmware T-PTMDEUC-1722.1 (2026-12-09)"
+
+
+def close_app(host: str, app_id: str, *, timeout: float = 5.0, opener=urllib.request.urlopen) -> bool:
+    """DELETE :8001/api/v2/applications/<id> — closes a running app. Mutating: called once, never retried.
+
+    Only the e2e teardown uses it, and only for apps the test itself started.
+    """
+    ipaddress.ip_address(host)
+    if not _APP_ID_OK.match(app_id):
+        raise ValueError(f"malformed app id: {app_id!r}")
+    req = urllib.request.Request(f"http://{host}:{TV_REST_PORT}/api/v2/applications/{app_id}", method="DELETE")
+    try:
+        with opener(req, timeout=timeout) as resp:
+            return resp.status == 200 and resp.read(64).strip().lower() == b"true"
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+        return False
