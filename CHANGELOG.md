@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0
+
+- **Unattended e2e performance tests:** `qn85ctl e2e run --suite smoke|standard|soak`
+  - Launches apps like a person and measures when they're **on screen**, using
+    the TV's own window state (`:8001/api/v2/applications/<id>`, `visible`).
+  - Presses Home through the remote-control channel and times how long the app
+    takes to leave the screen.
+  - Times round trips and the inventory read, and snapshots which apps are
+    running in the background.
+  - Reports warm and cold launches separately and detects slow-down over a
+    soak run.
+  - Ends with a verdict (FAST / ACCEPTABLE / SLOW / DEGRADED), findings with
+    evidence and confidence, and a speed-up playbook. `e2e compare` checks
+    whether a change helped.
+- **Remote control:** `qn85ctl remote pair|status|press|unpair`. Minimal
+  WebSocket client using only the standard library. Navigation keys only; the
+  token is secret.
+- **Cast to TV:** `qn85ctl cast show <file|URL>`, `cast status` and
+  `cast stop` show images, video and audio full screen via the TV's DLNA
+  renderer. Local files are served one at a time on the LAN at a secret path,
+  after a firewall self-check.
+- **e2e teardown:** restores the TV's starting state. It presses Home
+  (verified), closes only the apps the test started, and brings back the app
+  that was on screen. Apps that the TV keeps reporting as "visible" behind the
+  Home screen are learned and handled.
+- Database schema v2 (`e2e_runs`); existing databases upgrade automatically.
+
 ## 0.2.0
 
 - **Install:** Python 3.12+ (previously 3.15 only); install with pipx, uv or

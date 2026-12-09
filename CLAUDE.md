@@ -21,7 +21,12 @@ must stay installer-agnostic: no pyenv assumptions in code or docs.
 - Destructive flows: `safety.confirm_destructive` (type the exact id). No `--force` / `--yes` (test enforces). No bulk ops.
 - Never store or print the raw DUID or REST identifiers (duid/id/udn/wifiMac). Use `register_secret` + `redact`.
 - No hardcoded TV IPs, models or personal apps in code. Per-user data goes in `Config` (`recorded`, `protected_apps`).
-- 26099 = local sdb server, 26101 = TV sdbd, 8001 = TV device-info REST.
+- 26099 = local sdb server, 26101 = TV sdbd, 8001 = TV device-info REST, 8002 = TV remote-control (wss).
+- Remote keys only from `remote/control.py` SAFE_KEYS (navigation). Never add power/volume/mute/digits/menu/info/source keys. The pairing token is a secret.
+- REST `close_app` (DELETE :8001/api/v2/applications/<id>, verified on the reference TV) is only used by the e2e teardown, and only for apps the test itself started. Never close apps that were running before the test. Never retry it.
+- DLNA cast (`cast/`, :9197): TV must be a private IP; URLs http(s) only; media types image/video/audio only. Local files are served one file at a time, on the private LAN IP, at a random secret path, after a self-check.
+- `cast/helper_server.py` runs under Apple's /usr/bin/python3 (3.9) as a separate process: keep it stdlib-only, 3.9-compatible, never importing qn85ctl (ruff UP is disabled for it).
+- `e2e run` launches apps on the real TV and needs an interactive `start` confirmation. The pytest suite tests the e2e engine only against the simulated TV.
 - Root module is read-only research; never add exploit execution, firmware changes, or Vetro install.
 - Don't run mutating commands (launch included) against the real TV in tests.
 - Code must run on 3.12: no `except A, B:` without parentheses, no 3.13+-only APIs.

@@ -18,6 +18,9 @@ src/qn85ctl/
 ├── diagnostics/collectors.py memory/cpu/storage/network/performance items
 ├── management/               launcher, gated app manager, optimization planner
 ├── security/root_assessment.py
+├── e2e/                      unattended suites: engine (Driver protocol), verdict, live driver, results
+├── cast/                     DLNA renderer client (dlna.py) + one-file LAN server (server.py)
+├── remote/control.py         remote-control WebSocket client (stdlib) with navigation-key allowlist
 ├── benchmarking/launch_timer.py
 ├── monitor/receiver.py       companion HTTP receiver
 ├── reporting/report.py       JSON/Markdown
@@ -34,6 +37,15 @@ src/qn85ctl/
 - **Test without a TV.** Real outputs live in `tests/fixtures/`. Use the
   `make_client` fixture (a fake runner) for SDB and pass injectable
   clocks/inputs for anything interactive.
+
+## E2E engine
+
+`e2e/engine.py` only talks to the TV through the `Driver` protocol
+(`launch`, `status`, `press`, round-trip probes). `e2e/live.py` is the real
+driver. `tests/test_e2e.py` drives the same engine with a simulated TV that
+models running/visible state, warm/cold latency, Home and failures. Verdict
+rules and thresholds live in `e2e/verdict.py`; add a rule together with a
+simulated-TV test that triggers it.
 
 ## Adding a read-only SDB operation
 

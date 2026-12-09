@@ -56,6 +56,8 @@ measure.
 | 🔌 | **Connect** | Finds Samsung TVs on your network, reconnects when the IP changes, and shows power state |
 | 🩺 | **Doctor** | One command shows what your TV allows and what it doesn't |
 | 📦 | **Inventory** | Your apps with versions, sizes, use counts and install dates, plus all 400+ system packages, sorted by role |
+| 🤖 | **Unattended e2e tests** | Opens apps and presses Home like a person, times everything from the TV's own state, then gives a verdict and a speed-up plan |
+| 🖼️ | **Cast to TV** | Show a local photo/video or an image URL full screen in the TV's own player (DLNA) |
 | ⏱️ | **Benchmarks** | Time the Home screen, app launches, HDMI switching and cold boot, then compare before and after |
 | 🧠 | **RAM & CPU** | Via an optional companion TV app using Samsung's official API (SDB can't read these) |
 | 🧹 | **Cleanup plan** | Suggestions with evidence, risk, how to undo them, and a confidence level. Only through the TV's own Settings |
@@ -106,17 +108,25 @@ qn85ctl cleanup plan                                # what could help?
 qn85ctl report                                      # write it all down
 ```
 
-## 🧪 A typical session
+## 🧪 A typical session: hands-free
 
 ```bash
-qn85ctl bench run home --runs 5 --label baseline           # ⏱️ before
-# → turn off "Viewing Information Services" in the TV's Settings
-qn85ctl bench run home --runs 5 --label after-acr-off      # ⏱️ after
-qn85ctl report --compare baseline after-acr-off            # 📊 did it help?
+qn85ctl remote pair                                  # once: accept "Allow" on the TV
+qn85ctl e2e run --label baseline                     # 🤖 ~5 min, the TV drives itself
+# → the verdict says: restart the TV fully. Do it.
+qn85ctl e2e run --label after-restart                # 🤖 again
+qn85ctl e2e compare baseline after-restart           # 📊 did it help?
 ```
 
-The comparison only says **significant** when the change is bigger than your
-run-to-run noise (≥3 runs each, |Δ median| > 2σ). Gut feeling doesn't count. 😉
+```
+VERDICT
+SLOW — Several measurements are outside the targets.
+⚠️ YouTube: slow to resume — warm launch p50 3400 ms (target ≤ 1500 ms)
+   → Restart the TV fully … (cause confidence: medium)
+```
+
+The comparison only says **faster** when the change is bigger than your
+run-to-run noise (≥3 samples each, |Δ median| > 2σ). Gut feeling doesn't count. 😉
 
 ## 🕵️ What your TV will (and won't) tell you
 
@@ -145,7 +155,7 @@ No shell, no `/proc`, no process list, no logs. So qn85ctl prints
 
 ## 🛡️ Safety promises
 
-- 👀 **Read-only by default.** Launching an app is the only action, and only when you ask.
+- 👀 **Read-only by default.** Launching apps and pressing navigation keys are the only actions, and only when you ask.
 - 📜 **Allowlist only.** Every TV command is pre-defined and validated. There's no "run anything" mode.
 - ✋ **No `--force`.** Destructive actions need you to type the exact app ID. A test fails if anyone adds a bypass.
 - 🙈 **Private by design.** The DUID, MAC address and device IDs are redacted everywhere, and logs are deleted after 14 days.
@@ -158,6 +168,8 @@ Details: [safety model](docs/safety-model.md).
 | | Guide |
 |---|---|
 | 🏁 | [Getting started](docs/getting-started.md): Developer Mode, sdb, install, first connection |
+| 🤖 | [Automated e2e performance tests](docs/howto/e2e-performance.md): run unattended, get a verdict, speed the TV up |
+| 🖼️ | [Show images and videos](docs/howto/cast.md): `qn85ctl cast show robot.jpeg` |
 | ⏱️ | [Measure speed](docs/howto/benchmarking.md): stopwatch benchmarks and before/after comparisons |
 | 🧠 | [Measure RAM & CPU](docs/howto/measure-ram-cpu.md): Device Care readings and the companion app |
 | 🧹 | [Optimize safely](docs/howto/optimize-safely.md): what to change, in what order, and how to undo it |
@@ -182,6 +194,10 @@ apps list [--detailed] | packages [--category C] | search Q | info ID
 apps launch [ID] [--name N]     launch (validated against the live inventory)
 apps benchmark [ID] [--name N] [--runs N] [--label L] [--responsive]
 apps stop|uninstall ID          refused: unverified on retail firmware
+
+e2e plan | run [--suite smoke|standard|soak] [--label L] [--apps …] | show | history | compare A B
+remote pair | status | press KEY… | unpair     navigation keys only
+cast show FILE|URL [--mime M] | status | stop   full-screen media via DLNA
 
 bench list | history [--label L]
 bench run home|return-home|cold-start|hdmi-switch --input X|app --name N

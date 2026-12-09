@@ -170,6 +170,15 @@ def cmd_doctor(a) -> int:
     ui.kv("Connection", f"{ui.status('CONNECTED')} ({ctx.serial})")
     if rest:
         ui.kv("Power / network", f"{rest.power_state} / {rest.fields.get('networkType')}  {ui.prov('measured:tv-rest')}")
+    elif ctx.device and ctx.device.host:
+        from qn85ctl.core.hostcheck import LOCAL_NETWORK_HINT, is_host_unreachable, tcp_probe
+
+        err = tcp_probe(ctx.device.host, cfgmod.TV_REST_PORT)
+        if err is not None and is_host_unreachable(err):
+            ui.kv("TV info endpoint", "[yellow]blocked on this computer[/]")
+            console.print(f"  [yellow]{escape(LOCAL_NETWORK_HINT)}[/]")
+        else:
+            ui.kv("TV info endpoint", f"[dim]not reachable on :{cfgmod.TV_REST_PORT}[/]")
     console.print("\n  SDB capabilities:")
     for f in interpret(caps):
         console.print(f"    {f.label + ':':<26} {ui.status(f.status)}  [dim]{f.detail}[/]")
@@ -338,7 +347,8 @@ def cmd_device_duid(a) -> int:
 def cmd_config_show(a) -> int:
     cfg = Config.load()
     if a.json:
-        _print_json({**cfg.__dict__, "path": str(Config.path())})
+        _print_json({**cfg.__dict__, "remote_token": REDACTED if cfg.remote_token else None,
+                     "path": str(Config.path())})
         return 0
     ui.header("CONFIGURATION")
     ui.kv("File", str(Config.path()))
@@ -350,6 +360,7 @@ def cmd_config_show(a) -> int:
     for k in cfgmod.RECORDABLE:
         ui.kv(f"Recorded {k}", cfg.recorded.get(k, "—"))
     ui.kv("Protected apps", ", ".join(cfg.protected_apps) or "— (none; `qn85ctl config protect <app>`)")
+    ui.kv("Remote control", "paired (token stored, hidden)" if cfg.remote_token else "not paired (`qn85ctl remote pair`)")
     return 0
 
 
@@ -1005,6 +1016,429 @@ def cmd_report(a) -> int:
 
 
 # --------------------------------------------------------------------------- parser
+# --------------------------------------------------------------------------- remote control
+def _tv_host(ctx: DeviceContext) -> str:
+    host = (ctx.device.host if ctx.device else None) or ctx.config.last_known_host
+    if not host:
+        raise Qn85Error("TV IP unknown — connect first with `qn85ctl connect <TV-IP>`.")
+    return host
+
+
+def cmd_remote_pair(a) -> int:
+    from qn85ctl.remote.control import RemoteControl
+
+    with _ctx() as ctx:
+        host = _tv_host(ctx)
+        console.print(f"Opening the remote-control channel to {host}:8002…")
+        console.print("[bold]Look at the TV:[/] if it asks whether to allow [bold]qn85ctl[/], choose [bold]Allow[/] "
+                      "(you have ~30 s).")
+        rc = RemoteControl(host, ctx.config.remote_token)
+        with rc:
+            token = rc.connect(wait_s=30)
+        if not token:
+            ui.warn("Connected, but the TV returned no token; key presses may prompt again next time.")
+            return 1
+        ctx.config.remote_token = token
+        ctx.config.save()
+        ctx.store.add_action(ctx.serial, "remote-pair", host, "wss :8002 samsung.remote.control", "paired")
+    ui.ok("Paired. The token is stored in your config (hidden). Only navigation keys can ever be sent.")
+    console.print("[dim]Undo: `qn85ctl remote unpair`, and on the TV: Settings > General > External Device Manager > "
+                  "Device Connection Manager > Device List.[/]")
+    return 0
+
+
+def cmd_remote_status(a) -> int:
+    from qn85ctl.remote.control import RemoteControl, RemoteError
+
+    with _ctx() as ctx:
+        if not ctx.config.remote_token:
+            ui.warn("Not paired. Run `qn85ctl remote pair`.")
+            return 1
+        try:
+            with RemoteControl(_tv_host(ctx), ctx.config.remote_token) as rc:
+                rc.connect(wait_s=8)
+        except (RemoteError, OSError) as e:
+            ui.err(f"Paired, but the channel didn't open: {e}")
+            return 1
+    ui.ok("Paired and reachable.")
+    return 0
+
+
+def cmd_remote_press(a) -> int:
+    from qn85ctl.remote.control import RemoteControl
+
+    with _ctx() as ctx:
+        if not ctx.config.remote_token:
+            raise Qn85Error("Not paired. Run `qn85ctl remote pair` first.")
+        with RemoteControl(_tv_host(ctx), ctx.config.remote_token) as rc:
+            rc.connect(wait_s=8)
+            for k in a.keys:
+                rc.press(k)
+                time.sleep(0.4)
+        ctx.store.add_action(ctx.serial, "remote-press", ",".join(a.keys), "ms.remote.control", "sent")
+    ui.ok("Sent: " + " ".join(a.keys))
+    return 0
+
+
+def cmd_remote_unpair(a) -> int:
+    cfg = Config.load()
+    cfg.remote_token = None
+    cfg.save()
+    ui.ok("Forgot the remote-control token. To remove qn85ctl on the TV too: Settings > General > "
+          "External Device Manager > Device Connection Manager > Device List.")
+    return 0
+
+
+# --------------------------------------------------------------------------- e2e
+def _e2e_apps(ctx: DeviceContext, apps, names: list[str] | None):
+    from qn85ctl.inventory.applications import find_apps
+
+    if names:
+        picked = []
+        for n in names:
+            hits = find_apps(apps, n)
+            if len(hits) != 1:
+                raise Qn85Error(f"--apps {n!r} matches {len(hits)} installed apps; be more specific.")
+            picked.append(hits[0])
+        return picked
+    prot = _protected(ctx, apps)
+    picked = [x for x in apps if x.tizen_id in prot or x.package_id in prot]
+    return picked or apps
+
+
+def cmd_e2e_run(a) -> int:
+    import dataclasses
+
+    from qn85ctl.discovery.rest import fetch_app_status
+    from qn85ctl.e2e.engine import SUITES, Runner, resolve_targets
+    from qn85ctl.e2e.live import LiveDriver
+    from qn85ctl.e2e.results import save, write_report
+    from qn85ctl.e2e.verdict import build_verdict
+    from qn85ctl.remote.control import RemoteControl, RemoteError
+
+    cfg = dataclasses.replace(SUITES[a.suite])
+    if a.rounds:
+        cfg.rounds = max(1, a.rounds)
+    if a.pace is not None:
+        cfg.pace_s = max(0.0, a.pace)
+    with _ctx() as ctx:
+        host = _tv_host(ctx)
+        rest = ctx.rest_info()
+        if rest is None:
+            raise Qn85Error("The TV's :8001 endpoint isn't reachable — it's needed to see when apps are on screen.")
+        if (rest.power_state or "on").lower() != "on":
+            raise Qn85Error(f"The TV reports power state {rest.power_state!r}. Switch it on and re-run.")
+        apps, _ = _load_inventory(ctx, snapshot=False)
+        chosen = _e2e_apps(ctx, apps, a.apps)
+        with console.status("Checking which apps the TV reports status for…"):
+            targets, skipped = resolve_targets(chosen, lambda i: fetch_app_status(host, i, timeout=3.0))
+            others, _ = resolve_targets([x for x in apps if x not in chosen],
+                                        lambda i: fetch_app_status(host, i, timeout=3.0))
+        if len(targets) < 1:
+            raise Qn85Error("None of the selected apps report their status; nothing to measure.\n" + "\n".join(skipped))
+        rc = None
+        if not a.no_remote and ctx.config.remote_token:
+            try:
+                rc = RemoteControl(host, ctx.config.remote_token)
+                rc.connect(wait_s=8)
+            except (RemoteError, OSError) as e:
+                ui.warn(f"Remote control unavailable ({e}); running without Home-key steps.")
+                rc = None
+        elif not a.no_remote:
+            ui.warn("Remote control isn't paired, so Home-key steps are skipped. Pair once: `qn85ctl remote pair`.")
+        if len(targets) < 2 and rc is None:
+            raise Qn85Error("Without the remote, at least two apps are needed (each launch moves the other off screen).")
+
+        ui.header(f"E2E PERFORMANCE TEST — {a.suite}")
+        ui.kv("TV", f"{ctx.model().value} at {host}")
+        ui.kv("Apps", ", ".join(t.title for t in targets))
+        for s in skipped:
+            ui.warn("skipped " + s)
+        console.print("\n[bold]This will run on the TV, unattended:[/]")
+        for step in cfg.describe(len(targets), rc is not None):
+            console.print(f"  • {step}")
+        console.print("[dim]Apps will open and close on screen. Nothing is installed, removed or changed. "
+                      "Afterwards the TV is restored: Home, apps the test started are closed again (apps you "
+                      "already had open are left alone), and an app that was on screen is brought back. "
+                      "Ctrl+C stops after the current step and still restores.[/]\n")
+        if not sys.stdin.isatty():
+            raise Qn85Error("e2e run needs an interactive terminal to confirm the start.")
+        answer = ask("Type 'start' to begin: ")
+        if (answer or "").strip().lower() != "start":
+            ui.warn("Not started." if answer is not None else
+                    "Not started: no input could be read from the terminal (stdin closed).")
+            if rc:
+                rc.close()
+            return 3
+        runner = Runner(LiveDriver(ctx.client, host, rc), cfg,
+                        log=lambda m: console.print(f"[dim]{time.strftime('%H:%M:%S')}[/] {escape(m)}"),
+                        known_sticky=set(ctx.config.home_sticky_apps))
+        try:
+            res = runner.run(targets, extra_watch=others)
+        finally:
+            if rc:
+                rc.close()
+        res.skipped = skipped
+        if set(res.home_sticky) != set(ctx.config.home_sticky_apps):
+            ctx.config.home_sticky_apps = res.home_sticky
+            ctx.config.save()
+        verdict = build_verdict(res)
+        run_id = save(ctx.store, ctx.serial, a.label, res, verdict)
+        ctx.store.add_action(ctx.serial, "e2e-run", a.label, f"suite={a.suite}", verdict.grade,
+                             f"{len(res.samples)} samples")
+        path = write_report(a.label, res, verdict, ctx.model().value, a.out)
+    _print_verdict(verdict)
+    ui.header("TEARDOWN")
+    ui.kv("Result", "[green]TV restored to its starting state[/]" if res.restored
+          else "[yellow]not fully restored[/]")
+    ui.kv("Steps", res.teardown or "—")
+    ui.kv("On screen before test", res.foreground_before or "Home / live TV / HDMI (no app)")
+    if res.start_note:
+        console.print(f"  [dim]{escape(res.start_note)}[/]")
+    ui.kv("Started by the test", ", ".join(res.started_by_test) or "none")
+    ui.kv("Closed again", ", ".join(res.closed_by_teardown) or "—")
+    if res.left_running:
+        ui.warn("Still running (couldn't close): " + ", ".join(res.left_running))
+    console.print(f"\nSaved as run #{run_id} (label [bold]{a.label}[/]). Report: {path}")
+    return 0 if verdict.grade in {"FAST", "ACCEPTABLE"} else 1
+
+
+def _print_verdict(v) -> None:
+    from qn85ctl.e2e.results import SEV_ICON
+
+    color = {"FAST": "green", "ACCEPTABLE": "green", "SLOW": "yellow", "DEGRADED": "red"}.get(v.grade, "white")
+    ui.header("VERDICT")
+    console.print(f"[bold {color}]{v.grade}[/] — {v.summary}\n")
+    for f in v.findings:
+        console.print(f"{SEV_ICON.get(f.severity, '')} [bold]{escape(f.title)}[/] — {escape(f.evidence)}")
+        if f.recommendation:
+            console.print(f"   → {escape(f.recommendation)} [dim](cause confidence: {f.confidence})[/]")
+    m = v.metrics
+    console.print()
+    for key, label in (("launch_warm_all", "Launch → on screen (warm)"), ("launch_cold_all", "Launch → on screen (cold)"),
+                       ("return_home", "Home → app off screen"), ("sdb_rtt", "SDB round trip"),
+                       ("rest_rtt", "TV REST round trip"), ("inventory_read", "App inventory read")):
+        st = m.get(key)
+        ui.kv(label, f"p50 {st['p50']:.0f} ms · p95 {st['p95']:.0f} ms · n={st['n']}" if st else "—")
+    if v.playbook:
+        ui.header("HOW TO SPEED IT UP")
+        for i, step in enumerate(v.playbook, 1):
+            console.print(f"{i}. {escape(step)}")
+        console.print("[dim]Change one thing, re-run with a new --label, then `qn85ctl e2e compare <before> <after>`.[/]")
+
+
+def cmd_e2e_plan(a) -> int:
+    from qn85ctl.e2e.engine import SUITES
+
+    for name, cfg in SUITES.items():
+        ui.header(f"suite: {name}")
+        for step in cfg.describe(5, True):
+            console.print(f"  • {step}")
+    console.print("\n[dim]Apps default to your protected apps (`qn85ctl config protect`). Pair the remote "
+                  "(`qn85ctl remote pair`) to include Home-key steps.[/]")
+    return 0
+
+
+def _e2e_latest(store: Store, label: str) -> dict:
+    rows = store.e2e_runs(label, limit=1)
+    if not rows:
+        raise Qn85Error(f"No e2e run with label {label!r}. See `qn85ctl e2e history`.")
+    return json.loads(rows[0]["verdict_json"])
+
+
+def cmd_e2e_show(a) -> int:
+    from qn85ctl.e2e.verdict import Finding, Verdict
+
+    with Store() as st:
+        rows = st.e2e_runs(a.label, limit=1)
+        if not rows:
+            raise Qn85Error("No e2e runs yet. Start one with `qn85ctl e2e run`.")
+        d = json.loads(rows[0]["verdict_json"])
+    console.print(f"[dim]run #{rows[0]['id']} · {rows[0]['ts']} · label {rows[0]['label']} · suite {rows[0]['suite']}[/]")
+    _print_verdict(Verdict(d["grade"], d["summary"], [Finding(**f) for f in d["findings"]], d["metrics"],
+                           d["playbook"]))
+    return 0
+
+
+def cmd_e2e_history(a) -> int:
+    with Store() as st:
+        rows = st.e2e_runs(limit=a.limit)
+    if not rows:
+        console.print("No e2e runs yet.")
+        return 0
+    _print_table("E2E runs", ["#", "When", "Label", "Suite", "Grade", "Warm p50", "Cold p50", "Home p50"],
+             [[str(r["id"]), r["ts"][:19], r["label"], r["suite"], r["grade"],
+               *(_p50(json.loads(r["verdict_json"])["metrics"].get(k))
+                 for k in ("launch_warm_all", "launch_cold_all", "return_home"))] for r in rows])
+    return 0
+
+
+def _print_table(title: str, cols: list[str], rows: list[list[str]]) -> None:
+    t = ui.table(*cols, title=title)
+    for r in rows:
+        t.add_row(*r)
+    console.print(t)
+
+
+def _p50(st: dict | None) -> str:
+    return f"{st['p50']:.0f} ms" if st else "—"
+
+
+def cmd_e2e_compare(a) -> int:
+    with Store() as st:
+        before, after = _e2e_latest(st, a.before)["metrics"], _e2e_latest(st, a.after)["metrics"]
+    rows = []
+    keys = [("launch_warm_all", "Launch warm (all apps)"), ("launch_cold_all", "Launch cold (all apps)"),
+            ("return_home", "Home → off screen"), ("sdb_rtt", "SDB round trip"), ("rest_rtt", "REST round trip"),
+            ("inventory_read", "Inventory read")]
+    for app in sorted(set(before.get("launch_per_app", {})) & set(after.get("launch_per_app", {}))):
+        for kind in ("warm", "cold"):
+            keys.append((("launch_per_app", app, kind), f"{app} {kind}"))
+    for key, label in keys:
+        b = before.get(key) if isinstance(key, str) else before[key[0]][key[1]][key[2]]
+        c = after.get(key) if isinstance(key, str) else after[key[0]][key[1]][key[2]]
+        if not b or not c:
+            continue
+        delta = c["p50"] - b["p50"]
+        pct = delta / b["p50"] * 100 if b["p50"] else 0.0
+        noise = max(b["stdev"], c["stdev"])
+        sig = b["n"] >= 3 and c["n"] >= 3 and abs(delta) > 2 * noise
+        verdict = ("[green]faster[/]" if delta < 0 else "[red]slower[/]") if sig else "[dim]no clear change[/]"
+        rows.append([label, f"{b['p50']:.0f}", f"{c['p50']:.0f}", f"{delta:+.0f} ({pct:+.0f}%)", verdict])
+    if not rows:
+        raise Qn85Error("The two runs have no metrics in common.")
+    _print_table(f"E2E compare: {a.before} → {a.after} (p50, ms)", ["Metric", a.before, a.after, "Δ", "Verdict"], rows)
+    console.print("[dim]'faster'/'slower' only when both sides have ≥3 samples and |Δ| > 2× the larger stdev.[/]")
+    return 0
+
+
+# --------------------------------------------------------------------------- cast (DLNA)
+def _cast_tv_host(a) -> str:
+    host = a.tv or Config.load().last_known_host
+    if not host:
+        raise Qn85Error("TV IP unknown — pass --tv <IP> or connect once with `qn85ctl connect <TV-IP>`.")
+    return host
+
+
+def _cast_local(a, st: Store, tv: str, path: Path, mime: str, title: str) -> int:
+    from qn85ctl.cast import dlna
+    from qn85ctl.cast.dlna import CastError
+    from qn85ctl.cast.server import HelperFileServer, OneFileServer, apple_python, file_size_human
+    from qn85ctl.monitor.receiver import resolve_bind_host
+
+    bind = resolve_bind_host(tv, a.bind)
+    srv = OneFileServer(path, bind, a.port, mime, log=lambda m: console.print(f"[dim]{escape(m)}[/]")).start()
+    via = "qn85ctl"
+    try:
+        srv.self_check()
+    except CastError as blocked:
+        srv.close()
+        helper = apple_python()
+        if helper is None:
+            raise
+        console.print("[dim]This Python's incoming connections are blocked by the firewall; serving through "
+                      f"Apple's {helper} instead.[/]")
+        srv = HelperFileServer(path, bind, a.port, mime, interpreter=helper).start()
+        try:
+            srv.self_check()
+        except CastError:
+            srv.close()
+            raise blocked from None
+        via = helper
+    with srv:
+        ui.kv("Serving", f"{title} ({mime}, {file_size_human(srv.size)}) at {bind}:{srv.port} "
+                         f"[dim](this one file only, secret path; via {via})[/]")
+        dlna.play(tv, srv.url, mime, title)
+        st.add_action(None, "cast", tv, f"dlna play local file ({mime})", "sent")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and srv.tv_fetches(tv) == 0:
+            time.sleep(0.3)
+        if srv.tv_fetches(tv) == 0:
+            ui.err("The TV accepted the command but never fetched the file.")
+            return 1
+        if dlna.wait_result(tv, 12) == "error":
+            ui.err("The TV fetched the file but its player reported an error (format not supported?).")
+            return 1
+        ui.ok("The TV fetched the file and is showing it full screen.")
+        if mime.startswith("image/") and not a.keep_serving:
+            time.sleep(2)  # let the TV finish any follow-up range requests
+            console.print("[dim]Image delivered; stopped serving (it stays on the TV until you press Back/Home "
+                          "or run `qn85ctl cast stop`).[/]")
+            return 0
+        console.print("Serving until you press [bold]Ctrl+C[/] (videos/audio stream from this computer; "
+                      "stopping the server stops playback).")
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            console.print()
+            ui.ok(f"Stopped serving ({srv.tv_fetches(tv)} request(s) from the TV).")
+    return 0
+
+
+def cmd_cast_show(a) -> int:
+    import tempfile
+    import urllib.parse
+
+    from qn85ctl.cast import dlna
+
+    tv = _cast_tv_host(a)
+    target = a.target
+    is_url = urllib.parse.urlsplit(target).scheme in {"http", "https"}
+    with Store() as st:
+        if not is_url:
+            path = Path(target).expanduser()
+            mime = dlna.check_mime(a.mime or dlna.guess_file_mime(path.name), str(path))
+            return _cast_local(a, st, tv, path, mime, a.title or path.name)
+
+        dlna.check_url(target)
+        with console.status("Checking what the URL points to…"):
+            mime = dlna.check_mime(a.mime or dlna.probe_url_mime(target), "URL")
+        # Images are small: relay them by default (download here, serve over plain LAN http). The TV's own
+        # fetch fails for many real-world image links (https + query strings -> ERROR_OCCURRED after ~8 s).
+        # Video/audio can be large, so let the TV stream them directly unless --relay is given.
+        relay = a.relay or (mime.startswith("image/") and not a.direct)
+        if not relay:
+            dlna.play(tv, target, mime, a.title or "qn85ctl")
+            st.add_action(None, "cast", tv, f"dlna play url ({mime})", "sent")
+            with console.status("Waiting for the TV's player…"):
+                result = dlna.wait_result(tv)
+            if result != "error":
+                if result == "playing" or not mime.startswith("image/"):
+                    ui.ok(f"The TV is playing it ({mime}).")
+                else:
+                    ui.ok(f"Sent to the TV ({mime}); no error reported. The TV fetches it directly.")
+                return 0
+            ui.warn("The TV couldn't load that URL itself (player status ERROR_OCCURRED).")
+            if not mime.startswith("image/"):
+                console.print("[dim]Try `--relay` to download it here and serve it to the TV.[/]")
+                return 1
+            console.print("Relaying instead: downloading it to this computer and serving it to the TV…")
+        with tempfile.TemporaryDirectory(prefix="qn85ctl-cast-") as tmp:
+            with console.status("Downloading…"):
+                path = dlna.download(target, tmp, mime)
+            return _cast_local(a, st, tv, path, mime, a.title or "qn85ctl")
+
+
+def cmd_cast_stop(a) -> int:
+    from qn85ctl.cast import dlna
+
+    tv = _cast_tv_host(a)
+    dlna.stop(tv)
+    ui.ok("Stopped the TV's media player.")
+    return 0
+
+
+def cmd_cast_status(a) -> int:
+    from qn85ctl.cast import dlna
+
+    s = dlna.status(_cast_tv_host(a))
+    ui.kv("Player state", s.state or "unknown")
+    ui.kv("Status", s.status or "—")
+    ui.kv("Current media", s.current_uri or "—")
+    return 0
+
+
 def _bench_opts(b: argparse.ArgumentParser) -> None:
     b.add_argument("--runs", type=int, default=3)
     b.add_argument("--label", default="baseline", help="group runs, e.g. baseline / after-ads-off")
@@ -1015,6 +1449,8 @@ def _bench_opts(b: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     from qn85ctl.benchmarking.launch_timer import SCENARIOS
     from qn85ctl.diagnostics.collectors import MANUAL_METRICS
+    from qn85ctl.e2e.engine import SUITES as SUITES_E2E
+    from qn85ctl.remote.control import SAFE_KEYS
 
     p = argparse.ArgumentParser(
         prog="qn85ctl",
@@ -1114,6 +1550,47 @@ def build_parser() -> argparse.ArgumentParser:
     orp.add_argument("--out", help="output directory (default: ~/.qn85ctl/reports or $QN85CTL_REPORTS)")
     orp.set_defaults(compare=None)
 
+    rm = group("remote", "TV remote-control channel (navigation keys only) for unattended tests")
+    add(rm, "pair", cmd_remote_pair, "Pair with the TV (accept the prompt on the TV once)")
+    add(rm, "status", cmd_remote_status, "Check pairing and reachability")
+    rpk = add(rm, "press", cmd_remote_press, "Send navigation key(s), e.g. KEY_HOME")
+    rpk.add_argument("keys", nargs="+", choices=sorted(SAFE_KEYS), metavar="KEY",
+                     help="one of: " + ", ".join(sorted(SAFE_KEYS)))
+    add(rm, "unpair", cmd_remote_unpair, "Forget the stored pairing token")
+
+    e2 = group("e2e", "Unattended end-to-end performance tests on the real TV, with a verdict")
+    er = add(e2, "run", cmd_e2e_run, "Run a suite on the TV (asks you to type 'start')")
+    er.add_argument("--suite", choices=list(SUITES_E2E), default="standard",
+                    help="smoke (~1 min), standard (~5 min), soak (~20 min, detects slow-down over use)")
+    er.add_argument("--label", default="baseline", help="name this run, e.g. baseline / after-restart")
+    er.add_argument("--apps", nargs="+", help="app names (default: your protected apps)")
+    er.add_argument("--rounds", type=int, help="override the suite's number of rounds")
+    er.add_argument("--pace", type=float, help="seconds between actions (default 2)")
+    er.add_argument("--no-remote", action="store_true", help="don't use the remote-control channel")
+    er.add_argument("--out", help="report directory")
+    add(e2, "plan", cmd_e2e_plan, "Show what each suite does (runs nothing)")
+    add(e2, "show", cmd_e2e_show, "Show the verdict of the latest run").add_argument("--label")
+    add(e2, "history", cmd_e2e_history, "List e2e runs").add_argument("--limit", type=int, default=20)
+    ec = add(e2, "compare", cmd_e2e_compare, "Compare the latest runs of two labels")
+    ec.add_argument("before")
+    ec.add_argument("after")
+
+    ca = group("cast", "Show an image/video/audio on the TV full screen (DLNA, port 9197)")
+    csh = add(ca, "show", cmd_cast_show, "Cast a local file or an http(s) URL")
+    csh.add_argument("target", help="path to a local file, or an http(s) URL of an image/video/audio")
+    csh.add_argument("--mime", help="media type if it can't be detected, e.g. image/jpeg or video/mp4")
+    csh.add_argument("--title", help="title shown by the TV player")
+    csh.add_argument("--tv", help="TV IP (default: last known)")
+    csh.add_argument("--port", type=int, default=0, help="(local files) port to serve on (default: random)")
+    csh.add_argument("--bind", help="(local files) this computer's LAN IP (default: auto)")
+    csh.add_argument("--keep-serving", action="store_true", help="(images) keep serving until Ctrl+C")
+    csh.add_argument("--relay", action="store_true",
+                     help="(URLs) download here and serve to the TV (default for images)")
+    csh.add_argument("--direct", action="store_true",
+                     help="(URLs) let the TV fetch the URL itself (default for video/audio)")
+    add(ca, "stop", cmd_cast_stop, "Stop the TV's media player").add_argument("--tv")
+    add(ca, "status", cmd_cast_status, "What the TV's media player is doing").add_argument("--tv")
+
     mo = add(sub, "monitor", cmd_monitor, "Companion measurement receiver")
     mo.add_argument("action", choices=["start", "stop", "status", "export"])
     mo.add_argument("--port", type=int, default=8765)
@@ -1156,6 +1633,11 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001 — last-resort handler, keeps output readable
         if args.debug:
             raise
+        from qn85ctl.core.hostcheck import LOCAL_NETWORK_HINT, is_host_unreachable
+
+        if is_host_unreachable(e):
+            ui.err(LOCAL_NETWORK_HINT)
+            return 2
         ui.err(f"Unexpected error: {type(e).__name__}: {e}")
         console.print(f"[dim]Re-run with --debug for a traceback and report it at {ISSUES_URL}[/]")
         return 1

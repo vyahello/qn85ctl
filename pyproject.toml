@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qn85ctl"
-version = "0.2.0"
+version = "0.3.0"
 description = "Read-only-first diagnostics, benchmarking and safe optimization planning for Samsung Tizen TVs over SDB"
 readme = "README.md"
 license = "MIT"
@@ -68,3 +68,5 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S", "B"]
+# runs under Apple's Python 3.9 as a separate process: never auto-upgrade its syntax
+"src/qn85ctl/cast/helper_server.py" = ["UP"]
