@@ -255,8 +255,10 @@ class SdbClient:
     def _execute(self, key: str, op: Operation, argv: list[str]) -> CommandResult:
         start = self._clock()
         try:
+            # stdin=DEVNULL: `sdb shell` otherwise forwards (and can raw-mode) the user's terminal,
+            # swallowing input meant for qn85ctl's own prompts.
             cp = self._runner(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=op.timeout, shell=False)
+                              timeout=op.timeout, shell=False, stdin=subprocess.DEVNULL)
             result = CommandResult(argv, cp.returncode, cp.stdout or "", cp.stderr or "", (self._clock() - start) * 1000)
         except subprocess.TimeoutExpired as e:
             out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")

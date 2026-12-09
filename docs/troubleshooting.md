@@ -26,6 +26,23 @@ qn85ctl config set sdb-path /path/to/sdb
 qn85ctl tries reconnecting **once** by itself when the saved TV has dropped off,
 and says so.
 
+## "No route to host" (macOS), while the TV is on
+
+Symptoms:
+
+- `qn85ctl remote pair` or `e2e run` fails with *No route to host*.
+- `sdb connect` from your terminal fails.
+- `doctor` shows **TV info endpoint: blocked on this computer**.
+- Yet `sdb devices` still lists the TV.
+
+The cause is macOS **Local Network privacy**. Apps need permission to contact
+devices on your home network. The already-running `sdb` server may have that
+permission while your terminal app doesn't.
+
+Fix: **System Settings → Privacy & Security → Local Network**, switch on the
+app you run qn85ctl from (Terminal, iTerm, VS Code, PyCharm…), then quit and
+reopen it.
+
 ## "Port 26099 is the sdb server on this computer"
 
 You passed 26099 as the TV port. The TV listens on **26101**. Just give the IP:

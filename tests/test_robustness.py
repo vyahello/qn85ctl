@@ -289,3 +289,29 @@ def test_root_assessment_is_model_aware():
     assert "firmware branch" in other["verdict"]
     unknown = assess(caps, None, "QE55QN85BAUXUA")
     assert "Firmware unknown" in unknown["verdict"]
+
+
+def test_no_route_to_host_gives_local_network_hint(monkeypatch, capsys):
+    import errno
+
+    from qn85ctl import cli
+
+    def boom(a):
+        raise OSError(errno.EHOSTUNREACH, "No route to host")
+
+    monkeypatch.setattr(cli, "cmd_remote_unpair", boom)
+    assert cli.main(["remote", "unpair"]) == 2
+    assert "Local Network" in capsys.readouterr().out
+
+
+def test_other_oserrors_stay_generic(monkeypatch, capsys):
+    import errno
+
+    from qn85ctl import cli
+
+    def boom(a):
+        raise OSError(errno.ECONNREFUSED, "Connection refused")
+
+    monkeypatch.setattr(cli, "cmd_remote_unpair", boom)
+    assert cli.main(["remote", "unpair"]) == 1
+    assert "Unexpected error" in capsys.readouterr().out

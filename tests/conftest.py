@@ -31,6 +31,7 @@ class FakeRunner:
 
     def __call__(self, argv, **kw):
         assert kw.get("shell") is False, "shell=True is forbidden"
+        assert kw.get("stdin") is subprocess.DEVNULL, "sdb must never inherit the terminal's stdin"
         assert isinstance(argv, list)
         self.calls.append(argv)
         tail = argv[3:] if len(argv) > 2 and argv[1] == "-s" else argv[1:]

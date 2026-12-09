@@ -56,7 +56,8 @@ def parse_listapps(text: str) -> dict[str, str]:
 
 def _run(args: list[str]) -> str:
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=10, shell=False).stdout
+        return subprocess.run(args, capture_output=True, text=True, timeout=10, shell=False,
+                              stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -86,3 +87,29 @@ def firewall_fix_commands(app_path: str) -> list[str]:
 
 def python_ok() -> bool:
     return sys.version_info[:2] >= MIN_PYTHON
+
+
+LOCAL_NETWORK_HINT = (
+    "This computer can't open connections to the TV (\"No route to host\"), although the TV is on the network. "
+    "On macOS this is usually Local Network privacy: System Settings > Privacy & Security > Local Network > "
+    "switch on the app you run qn85ctl from (Terminal, iTerm, your IDE…), then quit and reopen it. "
+    "SDB can keep working meanwhile because the already-running sdb server has the permission."
+)
+
+
+def is_host_unreachable(exc: BaseException) -> bool:
+    import errno
+
+    return isinstance(exc, OSError) and exc.errno == errno.EHOSTUNREACH
+
+
+def tcp_probe(host: str, port: int, timeout: float = 2.0) -> OSError | None:
+    """Return None if a TCP connection opens, else the OSError (read-only: connects and closes)."""
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return None
+    except OSError as e:
+        return e
+
