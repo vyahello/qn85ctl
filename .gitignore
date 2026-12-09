@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local tooling (personal interpreter pins / IDE)
+.python-version
+.idea/
+.vscode/
+.DS_Store
+
+# Personal TV data — never commit
+reports/
+*.db
+*.db-wal
+*.db-shm
+
+# Signing material and built packages
+*.p12
+*.wgt
