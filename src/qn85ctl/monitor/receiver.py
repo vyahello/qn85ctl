@@ -10,6 +10,7 @@ Security:
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hmac
 import ipaddress
 import json
@@ -154,11 +155,25 @@ def make_handler(token: str, db_path: Path, serial: str | None, log):
     return Handler
 
 
-FIREWALL_HINT = (
+MACOS_FIREWALL_HINT = (
     "connection dropped before the request could be read — usually the macOS Application Firewall "
     "blocking this Python. Allow it: System Settings > Network > Firewall > Options, or "
     "`sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add <Python.app> --unblockapp <Python.app>`"
 )
+GENERIC_FIREWALL_HINT = (
+    "connection dropped before the request could be read — usually a firewall on this computer "
+    "blocking incoming connections to this Python on the receiver port. Allow it for your private network."
+)
+
+
+def firewall_hint() -> str:
+    import platform
+
+    return MACOS_FIREWALL_HINT if platform.system() == "Darwin" else GENERIC_FIREWALL_HINT
+
+
+# Compared by name: the numeric values differ by OS (ENOTCONN is 57 on macOS, 107 on Linux).
+_DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE)
 
 
 class _Server(ThreadingHTTPServer):
@@ -169,8 +184,8 @@ class _Server(ThreadingHTTPServer):
         import sys
 
         exc = sys.exc_info()[1]
-        if isinstance(exc, OSError) and exc.errno in (57, 54, 32):  # ENOTCONN, ECONNRESET, EPIPE
-            self.log(f"{client_address[0]}: {FIREWALL_HINT if exc.errno == 57 else exc.strerror}")
+        if isinstance(exc, OSError) and exc.errno in _DROPPED:
+            self.log(f"{client_address[0]}: {firewall_hint() if exc.errno == errno.ENOTCONN else exc.strerror}")
         else:
             self.log(f"{client_address[0]}: request failed: {exc!r}")
 

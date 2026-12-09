@@ -95,10 +95,13 @@ def test_receiver_end_to_end(server):
         assert s.latest_measurement("cpu_load_ratio")["provenance"] == "measured:tizen-api"
 
 
-def test_dropped_connection_logs_one_line_hint():
+@pytest.mark.parametrize("system", ["Darwin", "Linux", "Windows"])
+def test_dropped_connection_logs_one_line_hint(system, monkeypatch):
     import errno
 
-    from qn85ctl.monitor.receiver import FIREWALL_HINT
+    from qn85ctl.monitor.receiver import GENERIC_FIREWALL_HINT, MACOS_FIREWALL_HINT
+
+    monkeypatch.setattr("platform.system", lambda: system)
 
     logged = []
     s = _Server(("127.0.0.1", 0), make_handler("t", ":memory:", None, lambda m: None))
@@ -108,4 +111,5 @@ def test_dropped_connection_logs_one_line_hint():
     except OSError:
         s.handle_error(None, ("192.168.1.103", 1234))
     s.server_close()
-    assert logged == [f"192.168.1.103: {FIREWALL_HINT}"]
+    hint = MACOS_FIREWALL_HINT if system == "Darwin" else GENERIC_FIREWALL_HINT
+    assert logged == [f"192.168.1.103: {hint}"]
